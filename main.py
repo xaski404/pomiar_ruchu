@@ -30,18 +30,19 @@ def main():
         frame_rate=video_info.fps
     )
     
-    # Strefa ROI z wymaganymi parametrami zabezpieczającymi krok przed utratą detekcji
+    # Strefa ROI z wymaganymi parametrami zabezpieczającymi
     zone = sv.PolygonZone(
         polygon=ROI_POINTS, 
         triggering_anchors=[sv.Position.BOTTOM_CENTER]
     )
     
-    # Annotatory (Grafika)
+    # Annotatory (Grafika) + NOWOŚĆ: Blur (Rozmycie) do anonimizacji twarzy
     box_annotator = sv.BoxAnnotator()
     label_annotator = sv.LabelAnnotator()
     zone_annotator = sv.PolygonZoneAnnotator(zone=zone, color=sv.Color.RED, thickness=4)
     heatmap_annotator = sv.HeatMapAnnotator()
     trace_annotator = sv.TraceAnnotator() # Pokazuje ścieżkę (VRT vibe)
+    blur_annotator = sv.BlurAnnotator()   # Anonimizator
 
     # Zbiór unikalnych tracker_id, które weszły w strefę ROI
     counted_tracker_ids = set()
@@ -54,11 +55,20 @@ def main():
 
     # 3. Pętla przetwarzania
     for frame in frames_generator:
-        # Detekcja YOLO
+        # Detekcja YOLO (Pobierz wszystko, by wiedzieć gdzie są ludzie)
         results = model(frame, verbose=False)[0]
         detections = sv.Detections.from_ultralytics(results)
         
-        # Filtrowanie klas
+        # Sklonuj ramkę, by po niej rysować
+        annotated_frame = frame.copy()
+        
+        # --- KROK ANONIMIZACJI (Wydzielamy osoby: class_id == 0) ---
+        person_detections = detections[detections.class_id == 0]
+        if len(person_detections) > 0:
+            # Nakładamy filtr rozmycia na sylwetki osób
+            annotated_frame = blur_annotator.annotate(scene=annotated_frame, detections=person_detections)
+
+        # Filtrowanie klas: Zostawiamy w `detections` TYLKO te klasy, które chcemy liczyć w HUDzie
         detections = detections[np.isin(detections.class_id, CLASSES_OF_INTEREST)]
         
         # Tracking (ByteTrack)
@@ -79,8 +89,7 @@ def main():
                         elif class_id == 1:           # Rowery
                             rowery_suma += 1
         
-        # Przygotowanie wizualizacji
-        annotated_frame = frame.copy()
+        # Przygotowanie reszty wizualizacji (dla pojazdów)
         annotated_frame = heatmap_annotator.annotate(scene=annotated_frame, detections=detections)
         annotated_frame = trace_annotator.annotate(scene=annotated_frame, detections=detections)
         annotated_frame = box_annotator.annotate(scene=annotated_frame, detections=detections)
@@ -96,7 +105,7 @@ def main():
         # Rysowanie strefy ROI
         annotated_frame = zone_annotator.annotate(scene=annotated_frame)
 
-        # Wyświetl licznik na ekranie
+        # Wyświetl licznik na ekranie (historyczne unikalne identyfikatory)
         counter_text = f"Przejechalo: Auta [{auta_suma}], Rowery [{rowery_suma}] | W strefie ogolem: {len(counted_tracker_ids)}"
         cv2.putText(annotated_frame, counter_text, (30, 50),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 255), 3)
